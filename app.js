@@ -1,4 +1,5 @@
-import { languages, labels, categories, copy, products } from './catalog.js'
+import { resume, sameEntry, update, unsaved, watch } from './storage.js'
+import { languages, labels, categories, copy, products } from './catalog.js?v=2'
 
 const $ = (s) => document.querySelector(s)
 const panel = $('#panel')
@@ -9,35 +10,8 @@ const escapeText = (value) =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
-const storageKey = 'ridge-outdoors-20261229-v1'
-const fresh = () => ({ lang: 0, bag: {}, fav: [], pack: [], orders: [] })
-const validBag = (b) =>
-  b &&
-  typeof b === 'object' &&
-  !Array.isArray(b) &&
-  Object.entries(b).every(([id, n]) => item(id) && Number.isInteger(n) && n >= 1 && n <= 9)
-function restore() {
-  try {
-    const s = JSON.parse(localStorage.getItem(storageKey))
-    if (
-      s &&
-      [0, 1, 2].includes(s.lang) &&
-      validBag(s.bag) &&
-      Array.isArray(s.fav) &&
-      s.fav.every(item) &&
-      Array.isArray(s.pack) &&
-      s.pack.every((a) => a && (item(a.id) || typeof a.text === 'string')) &&
-      Array.isArray(s.orders) &&
-      s.orders.every(
-        (o) =>
-          o && validBag(o.bag) && Number.isFinite(o.date) && ['delivery', 'pickup'].includes(o.method),
-      )
-    )
-      return s
-  } catch {}
-  return fresh()
-}
-const state = restore()
+let state = await resume()
+let linkLanguage = null
 const translate = (a) => a[state.lang]
 const t = (key) => translate(copy[key])
 const price = (n) => 'NT$' + n.toLocaleString('en-US')
@@ -59,6 +33,8 @@ const view = {
   order: 'default',
   stack: [],
   query: '',
+  draft: '',
+  receipt: null,
   qty: 1,
   method: 'delivery',
 }
@@ -71,12 +47,53 @@ function toast(text) {
   n.classList.add('show')
   timer = setTimeout(() => n.classList.remove('show'), 2400)
 }
-function persist() {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(state))
-  } catch {
-    toast(t('storage'))
+function storageNotice() {
+  return unsaved()
+    ? `<div class="save-warning" role="alert"><span>${t('storage')}</span>${btn('retry', t('retry'))}</div>`
+    : ''
+}
+function refresh(next) {
+  if (linkLanguage !== null) next.lang = linkLanguage
+  const old = state
+  state = next
+  const changed = (key) => JSON.stringify(old[key]) !== JSON.stringify(state[key])
+  const language = old.lang !== state.lang
+  if (language) render()
+  else {
+    counters()
+    if (changed('fav')) {
+      for (const el of document.querySelectorAll('#catalog .fav')) {
+        const id = el.dataset.act.split(':')[1]
+        if (el.getAttribute('aria-pressed') !== String(state.fav.includes(id)))
+          el.outerHTML = favorite(item(id))
+      }
+    }
+    const header = $('header')
+    if (unsaved() && !header.querySelector('.save-warning'))
+      header.insertAdjacentHTML('beforeend', storageNotice())
+    if (!unsaved()) header.querySelector('.save-warning')?.remove()
   }
+  if (!panel.open) return
+  const k = current().split(':')[0]
+  if (k === 'checkout' && view.submitting) return
+  if (k === 'checkout' && !count()) {
+    show('bag', true)
+    return
+  }
+  const needsUpdate =
+    language ||
+    Boolean(panel.querySelector('.save-warning')) !== unsaved() ||
+    (['bag', 'checkout'].includes(k) && changed('bag')) ||
+    (['favorite', 'item'].includes(k) && changed('fav')) ||
+    (['list', 'item'].includes(k) && changed('pack')) ||
+    (k === 'history' && changed('orders'))
+  if (needsUpdate) draw(true)
+}
+async function commit(action) {
+  const { value, accepted } = await update(action)
+  refresh(value)
+  if (unsaved()) $('#toast').classList.remove('show')
+  return accepted
 }
 
 const paths = {
@@ -138,17 +155,18 @@ const categoryLinks = () =>
 const picker = (id, html, contents, label) =>
   `<div class="picker">${btn('drop:' + id, html, 'trigger', `aria-expanded="false" aria-label="${label}" aria-controls="${id}"`)}<div class="dropdown" id="${id}" hidden>${contents}</div></div>`
 function header() {
+  const shortLabel = ['繁中', 'EN', '日本語'][state.lang]
   return `<a class="skip" href="#catalog">${t('skip')}</a>
     <header><div class="wrap head">
       ${tool('menu', 'menu', t('menu'), 22, 'mobile')}${logo()}
       <nav>${picker('gear-menu', t('allgear') + icon('down', 14), categoryLinks(), t('allgear'))}${nav()}</nav>
       <div class="tools">
-        ${picker('lang-menu', icon('globe', 18) + `<span lang="${languages[state.lang]}">${['繁中', 'EN', '日本語'][state.lang]}</span>` + icon('down', 13), langOptions(), t('lang'))}
+        ${picker('lang-menu', icon('globe', 18) + `<span lang="${languages[state.lang]}">${shortLabel}</span>` + icon('down', 13), langOptions(), shortLabel + ' · ' + t('lang'))}
         <i></i>${tool('search', 'search', t('search'), 22)}
         ${btn('favorite', icon('heart', 22) + '<span id="dot"></span>', 'tool saved-head', `aria-label="${t('favorite')}"`)}
         ${btn('bag', icon('bag', 22) + '<span id="counter"></span>', 'tool', `aria-label="${t('bag')}"`)}
       </div>
-    </div></header>`
+    </div>${storageNotice()}</header>`
 }
 function render() {
   document.documentElement.lang = languages[state.lang]
@@ -308,7 +326,7 @@ function checklist() {
         return `<div class="checkrow"><label><input data-index="${i}" type="checkbox" ${r.done ? 'checked' : ''}>${p ? photo(p) : ''}<span>${name}<small>${p ? weight(p.g) : t('personal')}</small></span></label>${tool('unpack:' + i, 'close', t('remove') + ' ' + name, 17)}</div>`
       })
       .join('')}
-    <form id="custom"><input type="text" name="extra" maxlength="60" required aria-label="${t('custom')}" placeholder="${t('custom')}"><button class="tool" aria-label="${t('addCustom')}">${icon('plus', 18)}</button></form>
+    <form id="custom"><input type="text" name="extra" value="${escapeText(view.draft)}" maxlength="60" required aria-label="${t('custom')}" placeholder="${t('custom')}"><button class="tool" aria-label="${t('addCustom')}">${icon('plus', 18)}</button></form>
     ${missing ? btn('listBag', icon('bag', 17) + t('listBag'), 'primary block') : ''}
     <p class="note">${t('listNote')}</p>
     ${pack.length ? btn('print', icon('print', 17) + t('print'), 'outline block') + btn('reset', t('resetList'), 'block text-link') : ''}`
@@ -348,7 +366,7 @@ function content(k, id) {
     case 'success':
       return (
         `<p class="notice">${t('demo')}</p>` +
-        receipt(state.orders[0]) +
+        receipt(view.receipt) +
         btn('print', icon('print', 18) + t('print'), 'outline block') +
         btn('explore', t('again'), 'primary block')
       )
@@ -379,15 +397,21 @@ function draw(keep = false) {
   const [k, id] = current().split(':')
   const scroll = keep ? $('.body')?.scrollTop || 0 : 0
   const oldFocus = keep ? document.activeElement?.dataset.act : null
-  const label = k === 'item' ? t('details') : t(k)
+  const editing = keep && document.activeElement === $('#custom input')
+  const caret = editing
+    ? [document.activeElement.selectionStart, document.activeElement.selectionEnd]
+    : null
+  const label = k === 'item' ? t('details') : k === 'success' && unsaved() ? t('pending') : t(k)
   document.body.append($('#toast'))
   panel.className = k === 'item' ? 'product-dialog' : 'drawer'
   panel.innerHTML = `<div class="panel-top">${view.stack.length > 1 ? tool('back', 'back', t('back')) : ''}<h2 id="panel-title">${label}${k === 'bag' ? ' (' + count() + ')' : ''}</h2>${tool('close', 'close', t('close'), 22)}</div>
-    <div class="body">${content(k, id)}</div>`
+    ${storageNotice()}<div class="body">${content(k, id)}</div>`
   if (!panel.open) panel.showModal()
   document.body.classList.add('modal-open')
   const focus = oldFocus && panel.querySelector('[data-act="' + oldFocus + '"]:not(:disabled)')
-  ;(focus || $('#search') || panel.querySelector('button')).focus({ preventScroll: true })
+  const custom = editing && $('#custom input')
+  ;(custom || focus || $('#search') || panel.querySelector('button')).focus({ preventScroll: true })
+  if (custom) custom.setSelectionRange(...caret)
   $('.body').scrollTop = scroll
 }
 function dismiss() {
@@ -405,19 +429,10 @@ function dropdown(id) {
     el.previousElementSibling.setAttribute('aria-expanded', String(!el.hidden))
   })
 }
-function addPack(id) {
-  if (!state.pack.some((a) => a.id === id)) state.pack.push({ id, done: false })
-}
-function addBag(id, n) {
-  const before = state.bag[id] || 0
-  if (before + n > 9) {
-    toast(t('max'))
-    return false
-  }
-  state.bag[id] = before + n
-  persist()
-  counters()
-  return true
+async function addBag(id, n) {
+  const allowed = await commit({ type: 'add', id, n })
+  if (!allowed) toast(t('max'))
+  return allowed
 }
 async function share(id) {
   const link = location.origin + location.pathname + '#gear/' + id + '/' + languages[state.lang]
@@ -428,7 +443,7 @@ async function share(id) {
     window.prompt(t('manual'), link)
   }
 }
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   if (e.target === panel) {
     const rect = panel.getBoundingClientRect()
     if (
@@ -445,6 +460,10 @@ document.addEventListener('click', (e) => {
   dropdown(k === 'drop' ? id : null)
   if (!b || k === 'drop') return
   switch (k) {
+    case 'retry':
+      await commit()
+      if (!unsaved()) toast(t('restored'))
+      break
     case 'close':
       dismiss()
       break
@@ -456,9 +475,8 @@ document.addEventListener('click', (e) => {
       const y = window.scrollY
       const onGrid = $('#catalog').getBoundingClientRect().top < 120
       dismiss()
-      state.lang = Number(id)
-      persist()
-      render()
+      linkLanguage = null
+      await commit({ type: 'lang', n: Number(id) })
       window.scrollTo({
         top: onGrid ? $('#catalog').offsetTop - $('header').offsetHeight : y,
         behavior: 'instant',
@@ -482,25 +500,19 @@ document.addEventListener('click', (e) => {
       break
     case 'fav': {
       const on = state.fav.includes(id)
-      state.fav = on ? state.fav.filter((i) => i !== id) : [id, ...state.fav]
-      persist()
-      document
-        .querySelectorAll('[data-act="fav:' + id + '"]')
-        .forEach((el) => (el.outerHTML = favorite(item(id))))
-      counters()
-      if (current() === 'favorite') draw(true)
-      else
+      await commit({ type: 'fav', id, selected: !on })
+      if (current() !== 'favorite')
         (panel.open ? panel : document)
           .querySelector('[data-act="fav:' + id + '"]')
           ?.focus({ preventScroll: true })
-      toast(t(on ? 'unsaved' : 'saved'))
+      if (!unsaved()) toast(t(on ? 'unsaved' : 'saved'))
       break
     }
     case 'quick':
-      if (addBag(id, 1)) toast(t('inBag'))
+      if ((await addBag(id, 1)) && !unsaved()) toast(t('inBag'))
       break
     case 'add':
-      if (addBag(id, view.qty)) show('bag', true)
+      if (await addBag(id, view.qty)) show('bag', true)
       break
     case 'share':
       share(id)
@@ -508,106 +520,99 @@ document.addEventListener('click', (e) => {
     case 'inc':
     case 'dec': {
       const d = k === 'inc' ? 1 : -1
-      if (id === 'detail') view.qty += d
-      else {
-        state.bag[id] += d
-        persist()
-        counters()
-      }
-      draw(true)
+      if (id === 'detail') {
+        view.qty += d
+        draw(true)
+      } else await commit({ type: 'adjust', id, n: d })
       break
     }
     case 'remove':
-      delete state.bag[id]
-      persist()
-      draw(true)
-      counters()
+      await commit({ type: 'remove', id })
       break
-    case 'confirm':
-      if (!count()) break
-      state.orders = [{ date: Date.now(), bag: state.bag, method: view.method }, ...state.orders].slice(
-        0,
-        10,
-      )
-      state.bag = {}
-      persist()
-      counters()
+    case 'confirm': {
+      if (!count() || view.submitting) break
+      view.submitting = true
+      const order = { date: Date.now(), bag: { ...state.bag }, method: view.method }
+      const accepted = await commit({ type: 'order', order })
+      view.submitting = false
+      if (!accepted) {
+        show('bag', true)
+        toast(t('bagChanged'))
+        break
+      }
+      view.receipt = order
       show('success', true)
       break
+    }
     case 'clear':
-      if (window.confirm(t('clearCheck'))) {
-        state.orders = []
-        persist()
-        draw()
-      }
+      if (window.confirm(t('clearCheck'))) await commit({ type: 'clear' })
       break
     case 'print':
       window.print()
       break
     case 'preset':
-      presets[id].forEach(addPack)
-      persist()
-      draw(true)
+      await commit({ type: 'pack', ids: presets[id] })
       break
     case 'pack':
-      addPack(id)
-      persist()
-      draw(true)
-      toast(t('addedList'))
+      await commit({ type: 'pack', ids: [id] })
+      if (!unsaved()) toast(t('addedList'))
       break
-    case 'unpack':
-      state.pack.splice(+id, 1)
-      persist()
-      draw(true)
+    case 'unpack': {
+      const target = state.pack[+id]
+      if (target) await commit({ type: 'unpack', target })
       break
+    }
     case 'reset':
-      if (window.confirm(t('resetCheck'))) {
-        state.pack = []
-        persist()
-        draw()
-      }
+      if (window.confirm(t('resetCheck'))) await commit({ type: 'reset' })
       break
-    case 'listBag':
-      for (const r of state.pack) if (item(r.id) && !r.done && !state.bag[r.id]) state.bag[r.id] = 1
-      persist()
-      counters()
+    case 'listBag': {
+      const ids = state.pack.filter((r) => item(r.id) && !r.done).map((r) => r.id)
+      await commit({ type: 'listBag', ids })
       show('bag')
       break
+    }
     default:
       show(b.dataset.act)
   }
 })
 panel.addEventListener('input', (e) => {
+  if (e.target.name === 'extra') view.draft = e.target.value
   if (e.target.id === 'search') {
     view.query = e.target.value
     $('#results').innerHTML = results()
   }
 })
-panel.addEventListener('change', (e) => {
+panel.addEventListener('change', async (e) => {
   const field = e.target
   if (field.name === 'method') {
     view.method = field.value
     $('#totals').innerHTML = summary(state.bag, view.method)
   }
   if (field.type === 'checkbox') {
-    state.pack[+field.dataset.index].done = field.checked
-    persist()
-    draw(true)
-    panel.querySelector('[data-index="' + field.dataset.index + '"]').focus({ preventScroll: true })
+    const target = state.pack[+field.dataset.index]
+    const checked = field.checked
+    if (!target) return
+    await commit({ type: 'check', target, checked })
+    const index = state.pack.findIndex((a) => sameEntry(a, target))
+    panel.querySelector('[data-index="' + index + '"]')?.focus({ preventScroll: true })
   }
 })
-panel.addEventListener('submit', (e) => {
+panel.addEventListener('submit', async (e) => {
   e.preventDefault()
   const value = e.target.elements.extra.value.trim()
-  if (!value) return
-  if (state.pack.some((a) => a.text === value)) {
+  if (!value || view.adding) return
+  view.adding = true
+  const accepted = await commit({ type: 'custom', text: value })
+  view.adding = false
+  if (!accepted) {
     toast(t('duplicate'))
     return
   }
-  state.pack.push({ text: value, done: false })
-  persist()
-  draw(true)
-  $('#custom input').focus()
+  if (view.draft.trim() === value) {
+    view.draft = ''
+    if ($('#custom input')) $('#custom input').value = ''
+  }
+  $('#custom input')?.focus()
 })
 panel.addEventListener('cancel', (e) => {
   e.preventDefault()
@@ -629,7 +634,8 @@ function route() {
   const [, id, lang] = location.hash.split('/')
   if (location.hash.startsWith('#gear/') && item(id)) {
     if (languages.includes(lang)) {
-      state.lang = languages.indexOf(lang)
+      linkLanguage = languages.indexOf(lang)
+      state.lang = linkLanguage
       render()
     }
     show('item:' + id, true)
@@ -637,4 +643,5 @@ function route() {
 }
 render()
 route()
+watch(refresh)
 window.addEventListener('hashchange', route)

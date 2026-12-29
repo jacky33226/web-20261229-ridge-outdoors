@@ -28,6 +28,12 @@
 
 電商開發在這三類中樣本最多，也列入 [Upwork 2026 年程式與網站開發需求前十名](https://investors.upwork.com/news-releases/news-release-details/upworks-demand-skills-2026-demand-top-ai-skills-more-doubles-ai)。分類會重疊、數量隨時間變動，儀表板還可能包含試算表工作，無法推論全球排名。戶外用品為本作品選定的應用情境。
 
+## 儲存與復原
+
+在同一個瀏覽器中開啟兩個分頁時，商品、收藏、清單和訂單會同步。舊版 v1 資料可直接沿用。新版在支援 Web Locks 的 HTTPS 或 localhost 網站上，會讓各分頁依序套用變更，並用 sessionStorage 暫存等待寫入的操作，避免立即重整中斷寫入。請先重新整理仍停留在舊版的分頁。舊瀏覽器若缺少 Web Locks，仍會讀取最新資料，但無法保證同時寫入的順序。
+
+看到儲存警告時，請保留當前分頁，恢復瀏覽器儲存權限或釋放空間後，選擇「重試儲存」。確認警告消失再關閉或重新整理。未送出的自備物品文字只保留在當前頁面，勾選或移除其他項目時會保留。
+
 ## 本機執行
 
 只需要靜態 HTTP 伺服器。以專案根目錄執行下列指令，再開啟 [本機網站](http://127.0.0.1:49168/)。
@@ -43,16 +49,20 @@ python3 -m http.server 49168 --bind 127.0.0.1
 安裝 Node.js 20+ 與 Google Chrome。保持上面的伺服器運行，在另一個終端機執行下列指令。
 
 ```sh
-npm install --no-save --package-lock=false playwright@1.62.1
+npm install --no-save --package-lock=false playwright@1.62.1 axe-core@4.14.1
 node tests/store.cjs
+node tests/review.cjs
 WIDTHS=390,768,1440 node tests/store.cjs https://jacky33226.github.io/web-20261229-ridge-outdoors/
 ```
 
 測試會使用獨立的 Chrome 環境，檢查多語系、商品圖邊界、橫向溢位、分類與搜尋、收藏、重載、打包與重量清單、運費、模擬下單、訂單紀錄和單品連結。設定 SHOTS 為已存在的資料夾可保留截圖和列印樣張。
 
+[審查回歸測試](tests/review.cjs) 另檢查跨分頁重整、舊版相容、同時加購、額度不足時的警告與重試、清單草稿、三語按鈕的 axe 標籤規則。可將部署網址作為第一個參數傳入。
+
 ## 原始碼
 
 - [app.js](app.js) 負責頁面、狀態管理、價格計算與事件。
+- [storage.js](storage.js) 管理跨分頁讀寫、未完成的操作及失敗重試。
 - [catalog.js](catalog.js) 集中三語文案、商品規格與價格。
 - [style.css](style.css) 含桌機、平板、手機及列印版面。
 - [圖片製作記錄](image-prompts.md) 含內建 ImageGen 產圖提示詞。圖檔使用 WebP，標誌為自繪 SVG。

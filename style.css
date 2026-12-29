@@ -1498,3 +1498,30 @@ progress::-moz-progress-bar {
     margin: 16mm;
   }
 }
+.save-warning {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 11px 18px;
+  background: #fff1d9;
+  color: #6a330e;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.save-warning button {
+  flex: none;
+  font-weight: 650;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 8px;
+}
+body.modal-open header .save-warning {
+  display: none;
+}
+@media print {
+  .save-warning button {
+    display: none;
+  }
+}
